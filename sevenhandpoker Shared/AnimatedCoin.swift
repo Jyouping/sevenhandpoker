@@ -20,6 +20,7 @@ class AnimatedCoin: SKSpriteNode {
     private var playbackStartFrame: Int = 0
     private var playbackEndFrame: Int = 7
     private var playbackResetFrame: Int = 0
+    public var reversed: Bool = false
 
     init() {
         // Initialize with first frame
@@ -75,7 +76,11 @@ class AnimatedCoin: SKSpriteNode {
             return
         }
 
-        let animation = SKAction.animate(with: animationFrames, timePerFrame: duration / Double(frameCount))
+        var frames = Array(animationFrames[playbackStartFrame...playbackEndFrame])
+        if reversed {
+            frames.reverse()
+        }
+        let animation = SKAction.animate(with: frames, timePerFrame: duration / Double(frameCount))
 
         if let completion = completion {
             run(SKAction.sequence([animation, SKAction.run(completion)]))
@@ -100,7 +105,10 @@ class AnimatedCoin: SKSpriteNode {
             return
         }
 
-        let frames = Array(animationFrames[startIndex...endIndex])
+        var frames = Array(animationFrames[startIndex...endIndex])
+        if reversed {
+            frames.reverse()
+        }
         let animation = SKAction.animate(with: frames, timePerFrame: duration / Double(frames.count))
 
         var actions: [SKAction] = [animation]
