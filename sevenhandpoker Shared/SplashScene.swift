@@ -34,6 +34,7 @@ class SplashScene: SKScene {
         animatedCoin.position = CGPoint(x: size.width / 2, y: size.height / 2)
         animatedCoin.setScale(2.0)
         animatedCoin.zPosition = 10
+        animatedCoin.reversed = true
         addChild(animatedCoin)
     }
 

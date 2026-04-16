@@ -18,7 +18,7 @@ class ComputerAI {
 
     // Probability settings
     private let easyToMediumChance: Double = 0.30  // 30% chance Easy uses Medium
-    private let mediumToHardChance: Double = 0.50  // 40% chance Medium uses Hard
+    private let mediumToHardChance: Double = 0.50  // 50% chance Medium uses Hard
     private let bluffChance: Double = 0.30         // 30% chance Hard will bluff
     private let bestHandChance: Double = 0.30 //30% that medium size use best card
 
@@ -275,13 +275,30 @@ class ComputerAI {
     // MARK: - ===================== MEDIUM AI =====================
 
     private func selectMedium(deck: [CardSprite]) {
-        // 30% chance to use Hard strategy
-        if Double.random(in: 0...1) < mediumToHardChance {
+        let gameState = getGameState()
+
+        // Adjust upgrade-to-Hard probability based on game state
+        var upgradeChance = mediumToHardChance  // base 0.50
+        if gameState.isLateGame && gameState.p2IsLosing {
+            upgradeChance = 0.80
+        } else if gameState.isEarlyGame {
+            upgradeChance = 0.30
+        }
+
+        if Double.random(in: 0...1) < upgradeChance {
             selectHard(deck: deck)
             return
         }
 
         let analysis = analyzeHand(deck)
+
+        // In early game, cap at pairs — save quads/trips for later
+        if gameState.isEarlyGame {
+            if analysis.hasPairs, let pair = analysis.bestPair {
+                selectCardsAnimated(Array(pair.prefix(2)))
+                return
+            }
+        }
 
         // Priority: Quads > Trips > Pairs > High Card
         if analysis.hasQuads, let quads = analysis.bestQuads {
@@ -324,19 +341,23 @@ class ComputerAI {
 
         guard !availableColumns.isEmpty else { return 0 }
 
-        // Basic strategy: Avoid creating consecutive wins for opponent
-        // Check if placing would give opponent 2 consecutive (dangerous!)
+        // Categorize columns into safe (no dangerous neighbors) and risky
+        var safeColumns: [Int] = []
+        var riskyColumns: [Int] = []
+
         for col in availableColumns {
-            // Check neighbors
             let leftDangerous = col > 0 && isColumnWonByPlayer1(col - 1)
             let rightDangerous = col < 6 && isColumnWonByPlayer1(col + 1)
 
-            // If this column would create 2 consecutive for player1, skip it
             if leftDangerous || rightDangerous {
-                continue
+                riskyColumns.append(col)
+            } else {
+                safeColumns.append(col)
             }
+        }
 
-            // Check if we have cards here and can likely win
+        // Try safe columns first: pick one where AI can win
+        for col in safeColumns {
             let ourCards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
             if !ourCards.isEmpty {
                 let ourStrength = DeckMgr.shared.getBestOfCards(ourCards)
@@ -346,8 +367,26 @@ class ComputerAI {
             }
         }
 
-        // Fallback: random from available
-        return availableColumns.randomElement() ?? 0
+        // Safe column without AI cards is still better than risky
+        if let col = safeColumns.randomElement() {
+            return col
+        }
+
+        // Fall back to risky columns: pick the one where AI is strongest
+        var bestRiskyCol: Int?
+        var bestRiskyStrength = Int.min
+        for col in riskyColumns {
+            let ourCards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
+            if !ourCards.isEmpty {
+                let strength = DeckMgr.shared.getBestOfCards(ourCards).rawValue
+                if strength > bestRiskyStrength {
+                    bestRiskyStrength = strength
+                    bestRiskyCol = col
+                }
+            }
+        }
+
+        return bestRiskyCol ?? riskyColumns.randomElement() ?? availableColumns.randomElement() ?? 0
     }
 
     private func isColumnWonByPlayer1(_ col: Int) -> Bool {
@@ -462,7 +501,7 @@ class ComputerAI {
     }
 
     private func selectHardNormal(deck: [CardSprite], analysis: HandAnalysis, gameState: GameState) {
-        // Strategic card selection based on game state
+        let board = analyzeBoard()
 
         // Late game or losing: play strongest hand
         if gameState.isLateGame || gameState.p2IsLosing {
@@ -470,9 +509,21 @@ class ComputerAI {
             return
         }
 
-        // Early/Mid game: Resource management - don't waste best cards
+        // Early game: board-aware resource management
         if gameState.isEarlyGame {
-            if Double.random(in: 0...1) < bestHandChance/2.0 {
+            // If opponent has strong exposed columns, play stronger to prepare
+            if let strongestHuman = board.strongestHumanColumn,
+               strongestHuman.rawValue >= CardType.threeOfAKind.rawValue {
+                if Double.random(in: 0...1) < bestHandChance {
+                    selectBestHand(analysis: analysis)
+                } else {
+                    selectBalanced(deck: deck, analysis: analysis)
+                }
+                return
+            }
+
+            // Default early: conserve strong hands
+            if Double.random(in: 0...1) < bestHandChance / 2.0 {
                 selectBestHand(analysis: analysis)
             } else {
                 selectConservative(deck: deck, analysis: analysis)
@@ -637,17 +688,17 @@ class ComputerAI {
         }
         
         // 特殊情況：A-2-3-4-5 (A 可以當作 1 使用)
-        // 假設 A 的 number 是 14 或 1，根據你的遊戲規則調整
-        if let aceCard = uniqueCards.first(where: { $0.getNumber() == 14 || $0.getNumber() == 1 }) {
-            let lowNumbers = uniqueCards.filter { $0.getNumber() >= 2 && $0.getNumber() <= 5 }
+        // Card numbers: 0=2, 1=3, 2=4, 3=5, ..., 12=Ace
+        if let aceCard = uniqueCards.first(where: { $0.getNumber() == 12 }) {
+            let lowNumbers = uniqueCards.filter { $0.getNumber() >= 0 && $0.getNumber() <= 3 }
             if lowNumbers.count >= 4 {
                 let sorted = lowNumbers.sorted { $0.getNumber() < $1.getNumber() }
-                // 檢查是否是 2-3-4-5
+                // 檢查是否是 2-3-4-5 (numbers 0-1-2-3)
                 if sorted.count >= 4 &&
-                   sorted[0].getNumber() == 2 &&
-                   sorted[1].getNumber() == 3 &&
-                   sorted[2].getNumber() == 4 &&
-                   sorted[3].getNumber() == 5 {
+                   sorted[0].getNumber() == 0 &&
+                   sorted[1].getNumber() == 1 &&
+                   sorted[2].getNumber() == 2 &&
+                   sorted[3].getNumber() == 3 {
                     return [sorted[0], sorted[1], sorted[2], sorted[3], aceCard]
                 }
             }
@@ -655,8 +706,43 @@ class ComputerAI {
         
         return nil
     }
+    // MARK: - Board Analysis
+
+    private struct BoardAnalysis {
+        var aiExposedColumns: [(col: Int, strength: CardType)] = []
+        var humanExposedColumns: [(col: Int, strength: CardType)] = []
+
+        var weakestAIColumn: CardType? {
+            aiExposedColumns.min(by: { $0.strength.rawValue < $1.strength.rawValue })?.strength
+        }
+        var strongestHumanColumn: CardType? {
+            humanExposedColumns.max(by: { $0.strength.rawValue < $1.strength.rawValue })?.strength
+        }
+    }
+
+    private func analyzeBoard() -> BoardAnalysis {
+        var result = BoardAnalysis()
+        for col in 0..<7 {
+            let p1Cards = DeckMgr.shared.getPokerDeck(player: 1, col: col)
+            let p2Cards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
+
+            if !p2Cards.isEmpty && p1Cards.isEmpty {
+                let strength = DeckMgr.shared.getBestOfCards(p2Cards)
+                result.aiExposedColumns.append((col: col, strength: strength))
+            }
+            if !p1Cards.isEmpty && p2Cards.isEmpty {
+                let strength = DeckMgr.shared.getBestOfCards(p1Cards)
+                result.humanExposedColumns.append((col: col, strength: strength))
+            }
+        }
+        return result
+    }
+
     private func selectConservative(deck: [CardSprite], analysis: HandAnalysis) {
         // Early game: save strong cards, play medium strength
+        let board = analyzeBoard()
+        let hasWeakColumns = board.weakestAIColumn != nil &&
+                             board.weakestAIColumn!.rawValue <= CardType.onePair.rawValue
 
         // If we have trips, only play pair (save one)
         if analysis.hasTrips, let trips = analysis.bestTrips {
@@ -664,11 +750,16 @@ class ComputerAI {
             return
         }
 
-        // If we have two pairs, only play one pair (save the other)
+        // If we have two pairs, decide which to play based on board needs
         if analysis.hasTwoPairs {
             let sortedPairs = analysis.pairs.sorted { $0.key > $1.key }
-            // Play the weaker pair, save the stronger one
-            selectCardsAnimated(Array(sortedPairs[1].value.prefix(2)))
+            if hasWeakColumns {
+                // Save the stronger pair for weak columns, play weaker now
+                selectCardsAnimated(Array(sortedPairs[1].value.prefix(2)))
+            } else {
+                // No weak columns to worry about — play the stronger pair
+                selectCardsAnimated(Array(sortedPairs[0].value.prefix(2)))
+            }
             return
         }
 
@@ -678,10 +769,15 @@ class ComputerAI {
             return
         }
 
-        // Play medium card (not highest, not lowest)
+        // No pairs: play high card if opponent has strong exposed columns, else middle
         let sorted = analysis.sortedByNumber
         if sorted.count >= 3 {
-            selectCardsAnimated([sorted[sorted.count / 2]])
+            if let strongestHuman = board.strongestHumanColumn,
+               strongestHuman.rawValue >= CardType.onePair.rawValue {
+                selectCardsAnimated([sorted[0]])
+            } else {
+                selectCardsAnimated([sorted[sorted.count / 2]])
+            }
         } else if let card = sorted.first {
             selectCardsAnimated([card])
         }
@@ -784,48 +880,59 @@ class ComputerAI {
     }
 
     private func findBlockingColumn(availableColumns: [Int], gameState: GameState) -> Int? {
-        // Find column that would give player1 2 consecutive wins (dangerous!)
+        // Score each column by how many confirmed player1 consecutive wins surround it.
+        // Pick the column with the LOWEST threat (most isolated from player1 wins)
+        // so placing the human's cards there does the least damage.
+
+        var bestCol: Int?
+        var lowestThreat = Int.max
 
         for col in availableColumns {
-            var consecutiveIfPlaced = 0
+            var threat = 0
 
-            // Check left side
+            // Count confirmed player1 wins on the left
             var checkCol = col - 1
             while checkCol >= 0 {
-                if isColumnWonByPlayer1(checkCol) || (DeckMgr.shared.getColumnSize(player: 1, col: checkCol) > 0 && DeckMgr.shared.getColumnSize(player: 2, col: checkCol) == 0) {
-                    consecutiveIfPlaced += 1
+                if isColumnWonByPlayer1(checkCol) {
+                    threat += 1
                     checkCol -= 1
                 } else {
                     break
                 }
             }
 
-            // Check right side
+            // Count confirmed player1 wins on the right
             checkCol = col + 1
             while checkCol < 7 {
-                if isColumnWonByPlayer1(checkCol) || (DeckMgr.shared.getColumnSize(player: 1, col: checkCol) > 0 && DeckMgr.shared.getColumnSize(player: 2, col: checkCol) == 0) {
-                    consecutiveIfPlaced += 1
+                if isColumnWonByPlayer1(checkCol) {
+                    threat += 1
                     checkCol += 1
                 } else {
                     break
                 }
             }
 
-            // If placing here would NOT give opponent consecutive advantage, prefer other columns
-            if consecutiveIfPlaced >= 1 {
-                // This column is dangerous for opponent's consecutive - avoid it
-                // But we WANT to avoid helping them, so this is good to place elsewhere
-                continue
+            if threat < lowestThreat {
+                lowestThreat = threat
+                bestCol = col
             }
         }
 
-        // Actually, we want to place in columns that DON'T help opponent's consecutive
-        // Return nil to use other strategies
-        return nil
+        // Only use blocking logic when there's actually a threat to block
+        guard lowestThreat < Int.max else { return nil }
+        // If no column has any adjacent player1 wins, no blocking needed
+        if lowestThreat == 0 && gameState.p1WinningColumns.isEmpty { return nil }
+
+        return bestCol
     }
 
     private func findSacrificeColumn(availableColumns: [Int]) -> Int? {
-        // Find column where we've already lost or are weak
+        // Place strong human cards where AI is most hopeless (biggest deficit).
+        let selectedCards = DeckMgr.shared.getSelectedCards(player: humanPlayer)
+        let humanStrength = DeckMgr.shared.getBestOfCards(selectedCards)
+
+        var bestCol: Int?
+        var biggestDeficit = Int.min
 
         for col in availableColumns {
             let ourCards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
@@ -835,21 +942,28 @@ class ComputerAI {
             }
 
             let ourStrength = DeckMgr.shared.getBestOfCards(ourCards)
+            let deficit = humanStrength.rawValue - ourStrength.rawValue
 
-            // If our strength is low, this is a good sacrifice column
-            if ourStrength.rawValue <= CardType.onePair.rawValue {
-                return col
+            // Bigger deficit = more hopeless for AI = better sacrifice target
+            if deficit > biggestDeficit {
+                biggestDeficit = deficit
+                bestCol = col
             }
+        }
+
+        // Only sacrifice if opponent is actually stronger somewhere
+        if biggestDeficit > 0 {
+            return bestCol
         }
 
         return nil
     }
 
     private func findStrongColumn(availableColumns: [Int], opponentStrength: CardType) -> Int? {
-        // Find column where we're likely to win
+        // Find column where we win with the SMALLEST margin, preserving strong columns for later.
 
         var bestCol: Int?
-        var bestDiff = Int.min
+        var smallestWinMargin = Int.max
 
         for col in availableColumns {
             let ourCards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
@@ -861,22 +975,21 @@ class ComputerAI {
             let ourStrength = DeckMgr.shared.getBestOfCards(ourCards)
             let diff = ourStrength.rawValue - opponentStrength.rawValue
 
-            if diff > bestDiff {
-                bestDiff = diff
+            // Only consider columns where we're winning
+            if diff > 0 && diff < smallestWinMargin {
+                smallestWinMargin = diff
                 bestCol = col
             }
         }
 
-        // Only return if we're actually stronger
-        if bestDiff > 0 {
-            return bestCol
-        }
-
-        return nil
+        return bestCol
     }
 
     private func findConsecutiveBuildColumn(availableColumns: [Int], gameState: GameState) -> Int? {
         // Find column that helps build our consecutive wins
+
+        let selectedCards = DeckMgr.shared.getSelectedCards(player: humanPlayer)
+        let opponentStrength = DeckMgr.shared.getBestOfCards(selectedCards)
 
         for col in availableColumns {
             // Check if adjacent columns are won by us
@@ -884,10 +997,13 @@ class ComputerAI {
             let rightWon = col < 6 && isColumnWonByPlayer2(col + 1)
 
             if leftWon || rightWon {
-                // Check if we have cards here and can likely win
+                // Check if we have cards here and will still win after human's cards
                 let ourCards = DeckMgr.shared.getPokerDeck(player: 2, col: col)
                 if !ourCards.isEmpty {
-                    return col
+                    let ourStrength = DeckMgr.shared.getBestOfCards(ourCards)
+                    if ourStrength.rawValue > opponentStrength.rawValue {
+                        return col
+                    }
                 }
             }
         }
